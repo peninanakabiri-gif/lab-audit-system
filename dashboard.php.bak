@@ -1,0 +1,176 @@
+<?php
+// dashboard.php - Full Updated Version with Comments for All Roles
+ini_set('display_errors', 1);
+ini_set('display_startup_errors', 1);
+error_reporting(E_ALL);
+
+session_start();
+require_once 'configdb.php';
+
+if (!isset($_SESSION['user'])) {
+    header("Location: index.php");
+    exit();
+}
+
+$user = $_SESSION['user'];
+$msg = "";
+
+// Action Controller with Comments
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
+    $record_id = intval($_POST['record_id'] ?? 0);
+
+    if ($_POST['action'] === 'generate_report' && $user['role'] === 'Senior Lab Technologist') {
+        $report_text = trim($_POST['generated_report']);
+        $senior_comment = trim($_POST['senior_comment'] ?? '');
+        $full_report = $report_text . ($senior_comment ? "\n\nSenior Comment: " . $senior_comment : '');
+        
+        $stmt = $conn->prepare("UPDATE lab_records SET generated_report = ?, senior_tech_id = ?, status = 'Report Generated' WHERE record_id = ?");
+        $stmt->bind_param("ssi", $full_report, $user['id'], $record_id);
+        if ($stmt->execute()) $msg = "Report generated successfully.";
+    } 
+    elseif ($_POST['action'] === 'update_test_results' && $user['role'] === 'Lab Technologist') {
+        $test_results = trim($_POST['test_results']);
+        $tech_comment = trim($_POST['tech_comment'] ?? '');
+        $stmt = $conn->prepare("UPDATE lab_records SET test_results = ?, lab_tech_id = ?, status = 'Tested', clinical_notes = CONCAT(COALESCE(clinical_notes,''), '\nLab Tech: ', ?) WHERE record_id = ?");
+        $stmt->bind_param("sssi", $test_results, $user['id'], $tech_comment, $record_id);
+        if ($stmt->execute()) $msg = "Test results and comment saved.";
+    } 
+    elseif ($_POST['action'] === 'send_back' && $user['role'] === 'Senior Lab Technologist') {
+        $stmt = $conn->prepare("UPDATE lab_records SET test_results = NULL, status = 'Initiated', senior_tech_id = NULL WHERE record_id = ?");
+        $stmt->bind_param("i", $record_id);
+        if ($stmt->execute()) $msg = "Record sent back to Lab Technologist.";
+    } 
+    elseif ($_POST['action'] === 'approve_report' && in_array($user['role'], ['Doctor', 'Lab Manager', 'Head of Labs'])) {
+        $doctor_feedback = trim($_POST['doctor_feedback'] ?? '');
+        $stmt = $conn->prepare("UPDATE lab_records SET doctor_id = ?, generated_report = CONCAT(COALESCE(generated_report, ''), '\n\nDoctor Feedback to Participant: ', ?), status = 'Completed' WHERE record_id = ?");
+        $stmt->bind_param("ssi", $user['id'], $doctor_feedback, $record_id);
+        if ($stmt->execute()) $msg = "Report approved with feedback to participant.";
+    }
+}
+
+// Fetch Records
+$query = "SELECT r.*, u1.username as clinician_name, u2.username as tech_name, u3.username as senior_tech_name 
+          FROM lab_records r
+          LEFT JOIN users u1 ON r.clinician_id = u1.user_id
+          LEFT JOIN users u2 ON r.lab_tech_id = u2.user_id
+          LEFT JOIN users u3 ON r.senior_tech_id = u3.user_id 
+          ORDER BY r.record_id DESC";
+$result = $conn->query($query);
+?>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>MRC/UVRI Laboratory Workspace Platform</title>
+    <link rel="stylesheet" href="cssstyle.css">
+    <style>
+        body { font-family: system-ui, sans-serif; background: #f7fafc; padding: 20px; }
+        .dashboard-container { max-width: 1300px; margin: 0 auto; background: #fff; padding: 30px; border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); }
+        .header-meta { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #edf2f7; padding-bottom: 15px; margin-bottom: 25px; }
+        .badge { padding: 4px 12px; border-radius: 20px; color: white; font-weight: bold; }
+        .badge-role { background: #3182ce; }
+        .badge-status { background: #dd6b20; }
+        .data-table { width: 100%; border-collapse: collapse; }
+        .data-table th, .data-table td { border: 1px solid #e2e8f0; padding: 12px; text-align: left; }
+        .data-table th { background: #f7fafc; }
+        .report-box { background: #edf2f7; padding: 12px; border-radius: 4px; white-space: pre-wrap; }
+        .action-textarea { width: 100%; min-height: 60px; padding: 8px; border: 1px solid #cbd5e0; border-radius: 4px; }
+        .action-btn { padding: 8px 16px; margin-top: 5px; }
+    </style>
+</head>
+<body>
+<div class="dashboard-container">
+    <div class="header-meta">
+        <div>
+            <h2>MRC/UVRI Laboratory Audit Platform</h2>
+            <p><strong><?php echo htmlspecialchars($user['name']); ?></strong> (<?php echo htmlspecialchars($user['role']); ?>)</p>
+        </div>
+        <div>
+            <?php if ($user['role'] === 'Clinician'): ?>
+                <a href="create_record.php" style="color:#38a169; font-weight:bold;">+ New Audit Record</a> |
+            <?php endif; ?>
+            <a href="logout.php" style="color:#e53e3e;">Logout</a>
+        </div>
+    </div>
+
+    <?php if (!empty($msg)): ?>
+        <div style="background:#c6f6d5; color:#22543d; padding:12px; border-radius:4px; margin-bottom:20px;"><?php echo $msg; ?></div>
+    <?php endif; ?>
+
+    <h3>Tracked Lab Audit Pipelines</h3>
+    <table class="data-table">
+        <thead>
+            <tr>
+                <th>Audit ID</th>
+                <th>Participant</th>
+                <th>Pipeline Data & Comments</th>
+                <th>Status</th>
+                <th>Actions</th>
+            </tr>
+        </thead>
+        <tbody>
+            <?php if ($result && $result->num_rows > 0): ?>
+                <?php while($row = $result->fetch_assoc()): ?>
+                    <tr>
+                        <td><?php echo $row['record_id']; ?></td>
+                        <td><strong><?php echo htmlspecialchars($row['participant_name']); ?></strong></td>
+                        <td>
+                            <div><strong>Clinician Notes:</strong> <?php echo htmlspecialchars($row['clinical_notes'] ?? 'None'); ?></div>
+                            <div><strong>Test Results:</strong> <?php echo htmlspecialchars($row['test_results'] ?? 'Pending'); ?></div>
+                            <?php if (!empty($row['generated_report'])): ?>
+                                <div class="report-box"><strong>Final Report:</strong><br><?php echo nl2br(htmlspecialchars($row['generated_report'])); ?></div>
+                            <?php endif; ?>
+                        </td>
+                        <td><span class="badge badge-status"><?php echo $row['status']; ?></span></td>
+                        <td>
+                            <?php /* Role-based actions with comment fields */ ?>
+                            <?php if ($user['role'] === 'Lab Technologist' && in_array($row['status'], ['Initiated','Tested'])): ?>
+                                <form method="POST">
+                                    <input type="hidden" name="action" value="update_test_results">
+                                    <input type="hidden" name="record_id" value="<?php echo $row['record_id']; ?>">
+                                    <textarea name="test_results" class="action-textarea" placeholder="Test Results" required></textarea>
+                                    <textarea name="tech_comment" class="action-textarea" placeholder="Lab Tech Comment"></textarea>
+                                    <button type="submit" class="action-btn">Submit Results + Comment</button>
+                                </form>
+                            <?php elseif ($user['role'] === 'Senior Lab Technologist' && $row['status'] === 'Tested'): ?>
+                                <!-- Generate Report + Comment -->
+                                <form method="POST">
+                                    <input type="hidden" name="action" value="generate_report">
+                                    <input type="hidden" name="record_id" value="<?php echo $row['record_id']; ?>">
+                                    <textarea name="generated_report" class="action-textarea" placeholder="Write Final Report" required></textarea>
+                                    <textarea name="senior_comment" class="action-textarea" placeholder="Senior Comment"></textarea>
+                                    <button type="submit" class="action-btn">Generate Report</button>
+                                </form>
+                                <form method="POST" style="margin-top:10px;">
+                                    <input type="hidden" name="action" value="send_back">
+                                    <input type="hidden" name="record_id" value="<?php echo $row['record_id']; ?>">
+                                    <button type="submit" class="action-btn" style="background:#e53e3e;">Send Back</button>
+                                </form>
+                            <?php elseif (in_array($user['role'], ['Doctor','Lab Manager','Head of Labs']) && $row['status'] === 'Report Generated'): ?>
+                                <form method="POST">
+                                    <input type="hidden" name="action" value="approve_report">
+                                    <input type="hidden" name="record_id" value="<?php echo $row['record_id']; ?>">
+                                    <textarea name="doctor_feedback" class="action-textarea" placeholder="Feedback to Participant" required></textarea>
+                                    <button type="submit" class="action-btn">Approve + Send Feedback</button>
+                                </form>
+                            <?php else: ?>
+                                <span style="color:#718096;">No action available for your role at this stage.</span>
+                            <?php endif; ?>
+                        </td>
+                    </tr>
+                <?php endwhile; ?>
+            <?php else: ?>
+                <tr>
+                    <td colspan="5" style="text-align:center; padding:50px; color:#888;">
+                        No records yet.<br><br>
+                        <?php if ($user['role'] === 'Clinician'): ?>
+                            <a href="create_record.php" style="color:#38a169; font-size:1.1rem;">Create First Record →</a>
+                        <?php endif; ?>
+                    </td>
+                </tr>
+            <?php endif; ?>
+        </tbody>
+    </table>
+</div>
+</body>
+</html>
